@@ -55,6 +55,8 @@ The Linux binary has SDL3 built in and links OpenGL dynamically:
 sudo apt install libgl1 libopengl0
 ```
 
+The file dialogs (Open, Import ISOXML, Save as, Export as ISOXML) need `xdg-desktop-portal` (GNOME and KDE ship it) or `zenity`.
+
 The macOS binary is unsigned, so Gatekeeper quarantines it on download. Clear the quarantine flag:
 
 ```
