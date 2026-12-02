@@ -52,6 +52,10 @@ target_sources(
           submodules/imgui/backends/imgui_impl_sdl3.cpp
           submodules/imgui/backends/imgui_impl_opengl3.cpp)
 
+if(WIN32)
+  target_sources(AgIsoDDOPGenerator PRIVATE res/AgIsoDDOPGenerator.rc)
+endif()
+
 target_include_directories(AgIsoDDOPGenerator PUBLIC "include" submodules/imgui
                                                      submodules/imgui/backends)
 
