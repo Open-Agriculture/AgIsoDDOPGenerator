@@ -6,7 +6,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET
 
 project(
   AgIsoDDOPGenerator
-  VERSION 1.2.0
+  VERSION 1.3.0
   LANGUAGES CXX
   DESCRIPTION "DDOP Generator based on AgIsoStack++")
 
@@ -51,6 +51,10 @@ target_sources(
           submodules/imgui/imgui_widgets.cpp
           submodules/imgui/backends/imgui_impl_sdl3.cpp
           submodules/imgui/backends/imgui_impl_opengl3.cpp)
+
+if(WIN32)
+  target_sources(AgIsoDDOPGenerator PRIVATE res/AgIsoDDOPGenerator.rc)
+endif()
 
 target_include_directories(AgIsoDDOPGenerator PUBLIC "include" submodules/imgui
                                                      submodules/imgui/backends)
