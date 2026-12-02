@@ -561,9 +561,23 @@ void DDOPGeneratorGUI::show_file_dialog(FileDialogAction action, std::uint8_t ve
 	fileDialogHandoff = std::make_shared<FileDialogHandoff>();
 	auto userdata = new std::shared_ptr<FileDialogHandoff>(fileDialogHandoff);
 
+	// Absolute, because the Linux portal is another process and would resolve a bare name against its own directory
+	std::string folder = lastFileName.substr(0, lastFileName.find_last_of("/\\") + 1);
+
+	if (folder.empty())
+	{
+		char *currentDirectory = SDL_GetCurrentDirectory();
+
+		if (nullptr != currentDirectory)
+		{
+			folder = currentDirectory;
+			SDL_free(currentDirectory);
+		}
+	}
+
 	if ((FileDialogAction::OpenDDOP == action) || (FileDialogAction::ImportTaskData == action))
 	{
-		SDL_ShowOpenFileDialog(on_file_dialog_closed, userdata, SDL_GL_GetCurrentWindow(), nullptr, 0, nullptr, false);
+		SDL_ShowOpenFileDialog(on_file_dialog_closed, userdata, SDL_GL_GetCurrentWindow(), nullptr, 0, folder.c_str(), false);
 	}
 	else
 	{
@@ -571,20 +585,7 @@ void DDOPGeneratorGUI::show_file_dialog(FileDialogAction action, std::uint8_t ve
 
 		if ((FileDialogAction::ExportTaskData == action) || lastFileName.empty())
 		{
-			// Absolute, because the Linux portal is another process and would resolve a bare name against its own directory
-			defaultLocation = lastFileName.substr(0, lastFileName.find_last_of("/\\") + 1);
-
-			if (defaultLocation.empty())
-			{
-				char *currentDirectory = SDL_GetCurrentDirectory();
-
-				if (nullptr != currentDirectory)
-				{
-					defaultLocation = currentDirectory;
-					SDL_free(currentDirectory);
-				}
-			}
-			defaultLocation += (FileDialogAction::SaveDDOP == action) ? "device_descriptor_object_pool.ddop" : "TASKDATA.XML";
+			defaultLocation = folder + ((FileDialogAction::SaveDDOP == action) ? "device_descriptor_object_pool.ddop" : "TASKDATA.XML");
 		}
 		SDL_ShowSaveFileDialog(on_file_dialog_closed, userdata, SDL_GL_GetCurrentWindow(), nullptr, 0, defaultLocation.c_str());
 	}
