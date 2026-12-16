@@ -10,6 +10,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
 #include "ddop_validator.hpp"
+#include "icon.hpp"
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl3.h"
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <sstream>
 
 /// @brief Checks if an object is a type that a device element is allowed to reference as a child
@@ -56,7 +58,7 @@ static bool can_add_device_element_child(const std::shared_ptr<isobus::task_cont
 	return true;
 }
 
-void DDOPGeneratorGUI::start()
+void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 {
 	isobus::CANStackLogger::set_can_stack_logger_sink(&logger);
 
@@ -110,6 +112,14 @@ void DDOPGeneratorGUI::start()
 	}
 	SDL_Window *lpWindow = SDL_CreateWindow("AgIsoStack DDOP Generator", lWindowWidth, lWindowHeight, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 	SDL_SetWindowPosition(lpWindow, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+	SDL_Surface *lpIconSurface = SDL_CreateSurfaceFrom(ICON_WIDTH, ICON_HEIGHT, SDL_PIXELFORMAT_RGBA32, const_cast<unsigned char *>(ICON_RGBA), ICON_WIDTH * 4);
+
+	if (nullptr != lpIconSurface)
+	{
+		SDL_SetWindowIcon(lpWindow, lpIconSurface);
+		SDL_DestroySurface(lpIconSurface);
+	}
+
 	SDL_ShowWindow(lpWindow);
 	SDL_GLContext lpGLContext = SDL_GL_CreateContext(lpWindow);
 	SDL_GL_MakeCurrent(lpWindow, lpGLContext);
@@ -133,6 +143,18 @@ void DDOPGeneratorGUI::start()
 
 	// Our state
 	ImVec4 lClearColor = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
+
+	if (!fileToOpen.empty())
+	{
+		std::error_code pathError;
+
+		fileDialogAction = FileDialogAction::OpenDDOP;
+		fileDialogVersion = 4; // render_open_file_menu falls back to 3
+		fileDialogHandoff = std::make_shared<FileDialogHandoff>();
+		// Absolute, because Save as passes it on to the file dialog
+		fileDialogHandoff->path = std::filesystem::absolute(std::filesystem::u8path(fileToOpen), pathError).u8string();
+		fileDialogHandoff->done = true;
+	}
 
 	// Main loop
 	bool shouldExit = false;
@@ -689,14 +711,21 @@ void DDOPGeneratorGUI::render_open_file_menu()
 		else
 		{
 			// SDL takes UTF-8 paths on Windows too, where a narrow std::fstream uses the ANSI code page
-			std::size_t fileSize = 0;
-			auto fileData = static_cast<std::uint8_t *>(SDL_LoadFile(selectedFileToRead.c_str(), &fileSize));
+			SDL_PathInfo pathInfo;
 			loadedIopData.clear();
+			errorFileName = selectedFileToRead;
 
-			if (nullptr != fileData)
+			// A fifo or device node would block the read rather than fail it
+			if (SDL_GetPathInfo(selectedFileToRead.c_str(), &pathInfo) && (SDL_PATHTYPE_FILE == pathInfo.type))
 			{
-				loadedIopData.assign(fileData, fileData + fileSize);
-				SDL_free(fileData);
+				std::size_t fileSize = 0;
+				auto fileData = static_cast<std::uint8_t *>(SDL_LoadFile(selectedFileToRead.c_str(), &fileSize));
+
+				if (nullptr != fileData)
+				{
+					loadedIopData.assign(fileData, fileData + fileSize);
+					SDL_free(fileData);
+				}
 			}
 
 			if (loadedIopData.empty())
@@ -706,6 +735,10 @@ void DDOPGeneratorGUI::render_open_file_menu()
 					taskDataFileName = selectedFileToRead;
 					LOG_ERROR("[DDOP]: The file could not be read, or it is empty.");
 					ImGui::OpenPopup("Error Loading XML File");
+				}
+				else
+				{
+					ImGui::OpenPopup("Error Loading DDOP");
 				}
 			}
 			else if (FileDialogAction::ImportTaskData == fileDialogAction)
@@ -730,16 +763,24 @@ void DDOPGeneratorGUI::render_open_file_menu()
 			}
 			else
 			{
-				auto openedPool = std::make_unique<isobus::DeviceDescriptorObjectPool>(fileDialogVersion);
+				bool opened = false;
 
-				if (true == openedPool->deserialize_binary_object_pool(loadedIopData, isobus::NAME(0)))
+				for (const std::uint8_t version : { fileDialogVersion, static_cast<std::uint8_t>((3 == fileDialogVersion) ? 4 : 3) })
 				{
-					currentObjectPool = std::move(openedPool);
-					selectedObjectID = 0xFFFF;
-					currentPoolValid = true;
-					lastFileName = selectedFileToRead;
+					auto openedPool = std::make_unique<isobus::DeviceDescriptorObjectPool>(version);
+
+					if (true == openedPool->deserialize_binary_object_pool(loadedIopData, isobus::NAME(0)))
+					{
+						currentObjectPool = std::move(openedPool);
+						selectedObjectID = 0xFFFF;
+						currentPoolValid = true;
+						lastFileName = selectedFileToRead;
+						opened = true;
+						break;
+					}
 				}
-				else
+
+				if (!opened)
 				{
 					ImGui::OpenPopup("Error Loading DDOP");
 				}
@@ -790,7 +831,7 @@ void DDOPGeneratorGUI::render_open_file_menu()
 		}
 	}
 
-	render_log_error_popup("Error Loading DDOP", "There were errors loading the DDOP. Make sure you selected the correct TC version.");
+	render_log_error_popup("Error Loading DDOP", (errorFileName + " could not be read, or is not a valid version 3 or version 4 DDOP.").c_str());
 	render_log_error_popup("Error Loading XML File", ("There were errors reading " + taskDataFileName + ":").c_str());
 	render_log_error_popup("Error Opening File Dialog", "The file dialog could not be shown. On Linux it needs a desktop portal or zenity.");
 }

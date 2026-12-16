@@ -23,7 +23,7 @@ class DDOPGeneratorGUI
 public:
 	DDOPGeneratorGUI() = default;
 
-	void start();
+	void start(const std::string &fileToOpen);
 
 private:
 	// Shared with the SDL dialog callback, which can run on another thread and after this object is gone
@@ -104,6 +104,7 @@ private:
 	char languageCodeBuffer[3] = { 0 };
 	std::vector<DDOPValidationFinding> validationFindings;
 	std::string lastFileName;
+	std::string errorFileName;
 	std::string pendingTaskData;
 	std::string taskDataFileName;
 	std::vector<std::string> taskDataDevices;
