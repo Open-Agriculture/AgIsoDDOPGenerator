@@ -8,13 +8,15 @@
 //================================================================================================
 #include "gui.hpp"
 
+#include <SDL3/SDL_main.h> // Gives main UTF-8 arguments on Windows
+
 // Hide console window on windows, todo: maybe there's a nicer way to do this
 // from CMake that is cross-platform friendly
 #ifdef WIN32
 #pragma comment(linker, "/SUBSYSTEM:windows /ENTRY:mainCRTStartup")
 #endif // WIN32
 
-int main(int aArgCount, char *apArgValues[], char *[])
+int main(int aArgCount, char *apArgValues[])
 {
 	DDOPGeneratorGUI GUI;
 

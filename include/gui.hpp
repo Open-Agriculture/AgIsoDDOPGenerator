@@ -9,10 +9,12 @@
 #ifndef GUI_HPP
 #define GUI_HPP
 
+#include "ddop_validator.hpp"
 #include "isobus/isobus/isobus_device_descriptor_object_pool.hpp"
 #include "isobus/isobus/isobus_language_command_interface.hpp"
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -24,11 +26,28 @@ public:
 	void start(const std::string &fileToOpen);
 
 private:
-	// PATH_MAX on Linux; a longer path cannot be opened by anything anyway
-	static constexpr std::size_t FILE_PATH_BUFFER_MAX_LENGTH = 4096;
+	// Shared with the SDL dialog callback, which can run on another thread and after this object is gone
+	struct FileDialogHandoff
+	{
+		std::mutex mutex;
+		bool done = false;
+		std::string path;
+		std::string error;
+	};
+
+	enum class FileDialogAction
+	{
+		OpenDDOP,
+		ImportTaskData,
+		SaveDDOP,
+		ExportTaskData
+	};
 
 	bool render_menu_bar();
+	void render_validation_results();
 	void render_open_file_menu();
+	void show_file_dialog(FileDialogAction action, std::uint8_t version);
+	static void on_file_dialog_closed(void *userdata, const char *const *filelist, int filter);
 	void parseElementChildrenOfElement(std::uint16_t objectID);
 	void parseChildren(std::shared_ptr<isobus::task_controller_object::DeviceElementObject> element);
 	void render_object_tree();
@@ -48,6 +67,8 @@ private:
 	void render_device_property_components(std::shared_ptr<isobus::task_controller_object::DevicePropertyObject> object);
 	void render_device_presentation_components(std::shared_ptr<isobus::task_controller_object::DeviceValuePresentationObject> object);
 	void render_save();
+	bool save_ddop(const std::string &path);
+	bool export_task_data(const std::string &path);
 	void render_all_objects();
 	void on_selected_object_changed(std::shared_ptr<isobus::task_controller_object::Object> newObject);
 	void prune_references_to_object(std::uint16_t idOfDeletedObject, std::uint16_t parentOfDeletedObject);
@@ -72,7 +93,8 @@ private:
 	isobus::LanguageCommandInterface::UnitSystem genericUnitSystem = isobus::LanguageCommandInterface::UnitSystem::Metric;
 
 	std::unique_ptr<isobus::DeviceDescriptorObjectPool> currentObjectPool;
-	char filePathBuffer[FILE_PATH_BUFFER_MAX_LENGTH] = { 0 };
+	std::shared_ptr<FileDialogHandoff> fileDialogHandoff; // Set while a dialog is open
+	std::vector<std::uint8_t> loadedIopData;
 	char designatorBuffer[129] = { 0 };
 	char softwareVersionBuffer[129] = { 0 };
 	char serialNumberBuffer[129] = { 0 };
@@ -80,9 +102,11 @@ private:
 	char extendedStructureLabelBuffer[isobus::task_controller_object::DeviceObject::MAX_EXTENDED_STRUCTURE_LABEL_LENGTH + 1] = { 0 };
 	char hexIsoNameBuffer[17] = { 0 };
 	char languageCodeBuffer[3] = { 0 };
+	std::vector<DDOPValidationFinding> validationFindings;
 	std::string lastFileName;
 	std::string errorFileName;
 	std::string pendingTaskData;
+	std::string taskDataFileName;
 	std::vector<std::string> taskDataDevices;
 	int selectedTaskDataDevice = 0;
 	int elementNumberBuffer = 0;
@@ -93,17 +117,14 @@ private:
 	int valueBuffer = 0;
 	int numberDecimalsBuffer = 0;
 	int offsetBuffer = 0;
-	int versionIndex = 0;
 	int addChildComboIndex = 0;
 	float scaleBuffer = 0.0f;
 	std::uint16_t selectedObjectID = 0xFFFF;
+	std::uint8_t fileDialogVersion = 3;
 	std::array<bool, 8> propertiesBitfieldBuffer = { false };
 	std::array<bool, 8> triggerBitfieldBuffer = { false };
-	bool openFileDialogue = false;
-	bool importTaskDataDialogue = false;
+	FileDialogAction fileDialogAction = FileDialogAction::OpenDDOP;
 	bool saveModal = false;
-	bool saveAsModal = false;
-	bool exportModal = false;
 	bool currentPoolValid = false;
 };
 

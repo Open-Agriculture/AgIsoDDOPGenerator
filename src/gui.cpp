@@ -7,31 +7,23 @@
 /// @copyright 2023 Adrian Del Grosso and the Open-Agriculture developers
 //================================================================================================
 #include "gui.hpp"
-#include "L2DFileDialog.hpp"
-#include "SDL.h"
-#include "SDL_opengl.h"
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_opengl.h>
+#include "ddop_validator.hpp"
 #include "icon.hpp"
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
-#include "imgui_impl_sdl2.h"
+#include "imgui_impl_sdl3.h"
 #include "isobus/isobus/can_constants.hpp"
 #include "isobus/isobus/isobus_data_dictionary.hpp"
-#include "isobus/utility/iop_file_interface.hpp"
 #include "logsink.hpp"
 #include "task_data_import.hpp"
 
 #include <algorithm>
-#include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <exception>
 #include <filesystem>
-#include <fstream>
-#include <map>
 #include <sstream>
-
-constexpr std::uint16_t PROPRIETARY_DDI_RANGE_START = 57344;
-constexpr std::uint16_t PROPRIETARY_DDI_RANGE_END = 65534;
 
 /// @brief Checks if an object is a type that a device element is allowed to reference as a child
 /// @param[in] object The object to check, which may be null
@@ -65,50 +57,12 @@ static bool can_add_device_element_child(const std::shared_ptr<isobus::task_cont
 	return true;
 }
 
-/// @brief Logs a warning for each device element number used by more than one device element
-/// @param[in] objectPool The device descriptor object pool to scan
-static void warn_on_duplicate_device_element_numbers(isobus::DeviceDescriptorObjectPool &objectPool)
-{
-	std::map<std::uint16_t, std::vector<std::uint16_t>> objectIDsByElementNumber;
-	bool foundDuplicate = false;
-
-	for (std::uint16_t i = 0; i < objectPool.size(); ++i)
-	{
-		auto deviceElement = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceElementObject>(objectPool.get_object_by_index(i));
-
-		if (nullptr != deviceElement)
-		{
-			objectIDsByElementNumber[deviceElement->get_element_number()].push_back(deviceElement->get_object_id());
-		}
-	}
-
-	for (const auto &elementNumberAndObjectIDs : objectIDsByElementNumber)
-	{
-		if (1 < elementNumberAndObjectIDs.second.size())
-		{
-			std::ostringstream objectIDs;
-
-			for (std::size_t i = 0; i < elementNumberAndObjectIDs.second.size(); ++i)
-			{
-				objectIDs << ((0 == i) ? "" : ", ") << elementNumberAndObjectIDs.second[i];
-			}
-			LOG_WARNING("[DDOP]: Device element number %u is used by more than one device element (object IDs %s).", elementNumberAndObjectIDs.first, objectIDs.str().c_str());
-			foundDuplicate = true;
-		}
-	}
-
-	if (foundDuplicate)
-	{
-		LOG_WARNING("[DDOP]: A TC addresses process data by element number, so each device element needs its own number.");
-	}
-}
-
 void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 {
 	isobus::CANStackLogger::set_can_stack_logger_sink(&logger);
 
 	// Setup SDL
-	if (0 != SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER))
+	if (false == SDL_Init(SDL_INIT_VIDEO))
 	{
 		printf("Error: %s\n", SDL_GetError());
 		return;
@@ -142,16 +96,30 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 	SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 	SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 	SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-	SDL_WindowFlags lWindowFlags = static_cast<SDL_WindowFlags>(SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
-	SDL_Window *lpWindow = SDL_CreateWindow("AgIsoStack DDOP Generator", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, lWindowFlags);
-	SDL_Surface *lpIconSurface = SDL_CreateRGBSurfaceWithFormatFrom(const_cast<unsigned char *>(ICON_RGBA), ICON_WIDTH, ICON_HEIGHT, 32, ICON_WIDTH * 4, SDL_PIXELFORMAT_RGBA32);
+	float lMainScale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+	if (0.0f >= lMainScale)
+	{
+		lMainScale = 1.0f;
+	}
+	int lWindowWidth = static_cast<int>(1280 * lMainScale);
+	int lWindowHeight = static_cast<int>(720 * lMainScale);
+	SDL_Rect lUsableBounds = { 0, 0, 0, 0 };
+	if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &lUsableBounds))
+	{
+		lWindowWidth = SDL_min(lWindowWidth, lUsableBounds.w * 9 / 10);
+		lWindowHeight = SDL_min(lWindowHeight, lUsableBounds.h * 9 / 10);
+	}
+	SDL_Window *lpWindow = SDL_CreateWindow("AgIsoStack DDOP Generator", lWindowWidth, lWindowHeight, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+	SDL_SetWindowPosition(lpWindow, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+	SDL_Surface *lpIconSurface = SDL_CreateSurfaceFrom(ICON_WIDTH, ICON_HEIGHT, SDL_PIXELFORMAT_RGBA32, const_cast<unsigned char *>(ICON_RGBA), ICON_WIDTH * 4);
 
 	if (nullptr != lpIconSurface)
 	{
 		SDL_SetWindowIcon(lpWindow, lpIconSurface);
-		SDL_FreeSurface(lpIconSurface);
+		SDL_DestroySurface(lpIconSurface);
 	}
 
+	SDL_ShowWindow(lpWindow);
 	SDL_GLContext lpGLContext = SDL_GL_CreateContext(lpWindow);
 	SDL_GL_MakeCurrent(lpWindow, lpGLContext);
 	SDL_GL_SetSwapInterval(1); // Enable vsync
@@ -160,64 +128,46 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
 	ImGuiIO &lIO = ImGui::GetIO();
-	(void)lIO;
 	lIO.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Enable Keyboard Controls
 
 	// Setup Dear ImGui style
 	ImGui::StyleColorsDark();
-
-	// When viewports are enabled we tweak WindowRounding/WindowBg so platform windows can look identical to regular ones.
 	ImGuiStyle &lStyle = ImGui::GetStyle();
+	lStyle.ScaleAllSizes(lMainScale);
+	lStyle.FontScaleDpi = lMainScale;
 
 	// Setup Platform/Renderer backends
-	ImGui_ImplSDL2_InitForOpenGL(lpWindow, lpGLContext);
+	ImGui_ImplSDL3_InitForOpenGL(lpWindow, lpGLContext);
 	ImGui_ImplOpenGL3_Init(glsl_version);
-
-	// Load Fonts
-	// - If no fonts are loaded, dear imgui will use the default font. You can also load multiple fonts and use ImGui::PushFont()/PopFont() to select them.
-	// - AddFontFromFileTTF() will return the ImFont* so you can store it if you need to select the font among multiple.
-	// - If the file cannot be loaded, the function will return NULL. Please handle those errors in your application (e.g. use an assertion, or display an error and quit).
-	// - The fonts will be rasterized at a given size (w/ oversampling) and stored into a texture when calling ImFontAtlas::Build()/GetTexDataAsXXXX(), which ImGui_ImplXXXX_NewFrame below will call.
-	// - Use '#define IMGUI_ENABLE_FREETYPE' in your imconfig file to use Freetype for higher quality font rendering.
-	// - Read 'docs/FONTS.md' for more instructions and details.
-	// - Remember that in C/C++ if you want to include a backslash \ in a string literal you need to write a double backslash \\ !
-	//io.Fonts->AddFontDefault();
-	//io.Fonts->AddFontFromFileTTF("c:\\Windows\\Fonts\\segoeui.ttf", 18.0f);
-	//io.Fonts->AddFontFromFileTTF("../../misc/fonts/DroidSans.ttf", 16.0f);
-	//io.Fonts->AddFontFromFileTTF("../../misc/fonts/Roboto-Medium.ttf", 16.0f);
-	//io.Fonts->AddFontFromFileTTF("../../misc/fonts/Cousine-Regular.ttf", 15.0f);
-	//ImFont* font = io.Fonts->AddFontFromFileTTF("c:\\Windows\\Fonts\\ArialUni.ttf", 18.0f, NULL, io.Fonts->GetGlyphRangesJapanese());
-	//IM_ASSERT(font != NULL);
 
 	// Our state
 	ImVec4 lClearColor = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
-	if ((!fileToOpen.empty()) && (FILE_PATH_BUFFER_MAX_LENGTH > fileToOpen.length()))
+	if (!fileToOpen.empty())
 	{
-		memcpy(filePathBuffer, fileToOpen.c_str(), fileToOpen.length() + 1);
-		FileDialog::versions_current_idx = 1; // Prefer version 4, render_open_file_menu falls back to 3
-		openFileDialogue = true;
+		std::error_code pathError;
+
+		fileDialogAction = FileDialogAction::OpenDDOP;
+		fileDialogVersion = 4; // render_open_file_menu falls back to 3
+		fileDialogHandoff = std::make_shared<FileDialogHandoff>();
+		// Absolute, because Save as passes it on to the file dialog
+		fileDialogHandoff->path = std::filesystem::absolute(std::filesystem::u8path(fileToOpen), pathError).u8string();
+		fileDialogHandoff->done = true;
 	}
 
 	// Main loop
 	bool shouldExit = false;
 	while (false == shouldExit)
 	{
-		// Poll and handle events (inputs, window resize, etc.)
-		// You can read the io.WantCaptureMouse, io.WantCaptureKeyboard flags to tell if dear imgui wants to use your inputs.
-		// - When io.WantCaptureMouse is true, do not dispatch mouse input data to your main application, or clear/overwrite your copy of the mouse data.
-		// - When io.WantCaptureKeyboard is true, do not dispatch keyboard input data to your main application, or clear/overwrite your copy of the keyboard data.
-		// Generally you may always pass all inputs to dear imgui, and hide them from your application based on those two flags.
 		SDL_Event lEvent;
-		while (0 != SDL_PollEvent(&lEvent))
+		while (SDL_PollEvent(&lEvent))
 		{
-			ImGui_ImplSDL2_ProcessEvent(&lEvent);
-			if (SDL_QUIT == lEvent.type)
+			ImGui_ImplSDL3_ProcessEvent(&lEvent);
+			if (SDL_EVENT_QUIT == lEvent.type)
 			{
 				shouldExit = true;
 			}
-			if ((SDL_WINDOWEVENT == lEvent.type) &&
-			    (SDL_WINDOWEVENT_CLOSE == lEvent.window.event) &&
+			if ((SDL_EVENT_WINDOW_CLOSE_REQUESTED == lEvent.type) &&
 			    (lEvent.window.windowID == SDL_GetWindowID(lpWindow)))
 			{
 				shouldExit = true;
@@ -226,29 +176,17 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 
 		// Start the Dear ImGui frame
 		ImGui_ImplOpenGL3_NewFrame();
-		ImGui_ImplSDL2_NewFrame();
+		ImGui_ImplSDL3_NewFrame();
 		ImGui::NewFrame();
 
 		// GUI Main Code:
-		bool prevSaveAsModalState = saveAsModal;
 		bool prevSaveModalState = saveModal;
 		shouldExit |= render_menu_bar();
 		render_open_file_menu();
 
-		if ((saveAsModal != prevSaveAsModalState) && saveAsModal)
-		{
-			ImGui::OpenPopup("##Save As Modal");
-		}
-
 		if ((saveModal != prevSaveModalState))
 		{
 			ImGui::OpenPopup("##Save Modal");
-		}
-
-		if (exportModal)
-		{
-			ImGui::OpenPopup("##Export Modal");
-			exportModal = false;
 		}
 
 		render_save();
@@ -256,8 +194,8 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 		if ((nullptr != currentObjectPool) && currentPoolValid)
 		{
 			// A pool is being worked on
-			ImGui::SetNextWindowSize({ lIO.DisplaySize.x, lIO.DisplaySize.y - 20 });
-			ImGui::SetNextWindowPos({ 0, 18 });
+			ImGui::SetNextWindowSize({ lIO.DisplaySize.x, lIO.DisplaySize.y - 20 * ImGui::GetStyle().FontScaleDpi });
+			ImGui::SetNextWindowPos({ 0, 18 * ImGui::GetStyle().FontScaleDpi });
 			ImGui::Begin("DDOP", NULL, ImGuiWindowFlags_NoCollapse);
 
 			// Tree child windows
@@ -325,10 +263,10 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 
 	// Cleanup
 	ImGui_ImplOpenGL3_Shutdown();
-	ImGui_ImplSDL2_Shutdown();
+	ImGui_ImplSDL3_Shutdown();
 	ImGui::DestroyContext();
 
-	SDL_GL_DeleteContext(lpGLContext);
+	SDL_GL_DestroyContext(lpGLContext);
 	SDL_DestroyWindow(lpWindow);
 	SDL_Quit();
 }
@@ -336,8 +274,7 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 bool DDOPGeneratorGUI::render_menu_bar()
 {
 	bool retVal = false;
-	bool shouldShowErrors = false;
-	bool shouldShowNoErrors = false;
+	bool shouldShowValidationResults = false;
 	bool shouldShowNewDDOP = false;
 	bool shouldShowAbout = false;
 
@@ -349,7 +286,7 @@ bool DDOPGeneratorGUI::render_menu_bar()
 			{
 				retVal = true;
 			}
-			if (ImGui::MenuItem("New", "Create a new DDOP"))
+			if (ImGui::MenuItem("New", "Create a new DDOP", false, nullptr == fileDialogHandoff))
 			{
 				shouldShowNewDDOP = true;
 
@@ -366,56 +303,73 @@ bool DDOPGeneratorGUI::render_menu_bar()
 				                              std::vector<std::uint8_t>(),
 				                              0);
 			}
-			if (ImGui::MenuItem("Open", "Load a DDOP from a file"))
+			if (ImGui::BeginMenu("Open", nullptr == fileDialogHandoff))
 			{
-				FileDialog::file_dialog_open = true;
-				openFileDialogue = true;
-				importTaskDataDialogue = false;
+				if (ImGui::MenuItem("Version 3", "Load a version 3 DDOP from a file"))
+				{
+					show_file_dialog(FileDialogAction::OpenDDOP, 3);
+				}
+				if (ImGui::MenuItem("Version 4", "Load a version 4 DDOP from a file"))
+				{
+					show_file_dialog(FileDialogAction::OpenDDOP, 4);
+				}
+				ImGui::EndMenu();
 			}
-			if (ImGui::MenuItem("Import ISOXML", "Load a device from an ISOXML TASKDATA.XML file"))
+			if (ImGui::BeginMenu("Import ISOXML", nullptr == fileDialogHandoff))
 			{
-				FileDialog::file_dialog_open = true;
-				importTaskDataDialogue = true;
-				openFileDialogue = false;
+				if (ImGui::MenuItem("Version 3", "Load a device from an ISOXML TASKDATA.XML file as version 3"))
+				{
+					show_file_dialog(FileDialogAction::ImportTaskData, 3);
+				}
+				if (ImGui::MenuItem("Version 4", "Load a device from an ISOXML TASKDATA.XML file as version 4"))
+				{
+					show_file_dialog(FileDialogAction::ImportTaskData, 4);
+				}
+				ImGui::EndMenu();
 			}
 
-			if (!currentPoolValid)
+			// A dialog result arriving while a save modal is open would swap the pool it saves.
+			// Read once per frame, so Save and Close check again for an item that fired above them in the same frame.
+			const bool saveDisabled = (!currentPoolValid) || (nullptr != fileDialogHandoff);
+
+			if (saveDisabled)
 			{
 				ImGui::BeginDisabled();
 			}
 			if (ImGui::MenuItem("Save", "Overwrite current DDOP file"))
 			{
-				FileDialog::file_dialog_open = false;
-
 				if (lastFileName.empty())
 				{
-					saveAsModal = true;
-					memset(filePathBuffer, 0, IM_ARRAYSIZE(filePathBuffer));
+					show_file_dialog(FileDialogAction::SaveDDOP, currentObjectPool->get_task_controller_compatibility_level());
 				}
-				else
+				else if (nullptr == fileDialogHandoff)
 				{
 					saveModal = true;
 				}
 			}
-			if (ImGui::MenuItem("Save as", "Save current DDOP to a file"))
+			if (ImGui::BeginMenu("Save as"))
 			{
-				FileDialog::file_dialog_open = false;
-				saveAsModal = true;
-				memset(filePathBuffer, 0, IM_ARRAYSIZE(filePathBuffer));
+				if (ImGui::MenuItem("Version 3", "Save current DDOP to a file as version 3"))
+				{
+					show_file_dialog(FileDialogAction::SaveDDOP, 3);
+				}
+				if (ImGui::MenuItem("Version 4", "Save current DDOP to a file as version 4"))
+				{
+					show_file_dialog(FileDialogAction::SaveDDOP, 4);
+				}
+				ImGui::EndMenu();
 			}
 			if (ImGui::MenuItem("Export as ISOXML", "Export current DDOP to an ISOXML TASKDATA.XML file"))
 			{
-				FileDialog::file_dialog_open = false;
-				exportModal = true;
-				memset(filePathBuffer, 0, IM_ARRAYSIZE(filePathBuffer));
+				show_file_dialog(FileDialogAction::ExportTaskData, currentObjectPool->get_task_controller_compatibility_level());
 			}
-			if (ImGui::MenuItem("Close", "Closes the active file"))
+			if (ImGui::MenuItem("Close", "Closes the active file") && (nullptr == fileDialogHandoff) && (!saveModal))
 			{
 				lastFileName.clear();
 				currentObjectPool.reset();
 				currentPoolValid = false;
 			}
-			else if (!currentPoolValid)
+			if (saveDisabled)
 			{
 				ImGui::EndDisabled();
 			}
@@ -429,23 +383,13 @@ bool DDOPGeneratorGUI::render_menu_bar()
 				ImGui::BeginDisabled();
 			}
 
-			if (true == ImGui::MenuItem("Check for Errors", "Serialize the DDOP and display detected errors"))
+			if (true == ImGui::MenuItem("Check for Errors", "Check the DDOP against the ISO 11783-10 rules a TC applies"))
 			{
 				if ((nullptr != currentObjectPool) && currentPoolValid)
 				{
-					std::vector<std::uint8_t> binaryDDOP;
 					logger.logHistory.clear();
-					auto serializationSuccess = currentObjectPool->generate_binary_object_pool(binaryDDOP);
-
-					if (serializationSuccess)
-					{
-						warn_on_duplicate_device_element_numbers(*currentObjectPool);
-						shouldShowNoErrors = true;
-					}
-					else
-					{
-						shouldShowErrors = true;
-					}
+					validationFindings = validate_ddop(*currentObjectPool);
+					shouldShowValidationResults = true;
 				}
 			}
 			else if (!currentPoolValid)
@@ -507,13 +451,9 @@ bool DDOPGeneratorGUI::render_menu_bar()
 		ImGui::EndMainMenuBar();
 	}
 
-	if (shouldShowNoErrors)
+	if (shouldShowValidationResults)
 	{
-		ImGui::OpenPopup("No Serialization Errors");
-	}
-	else if (shouldShowErrors)
-	{
-		ImGui::OpenPopup("Serialization Errors");
+		ImGui::OpenPopup("Check Results");
 	}
 	else if (shouldShowNewDDOP)
 	{
@@ -524,41 +464,12 @@ bool DDOPGeneratorGUI::render_menu_bar()
 		ImGui::OpenPopup("About");
 	}
 
-	if (ImGui::BeginPopupModal("No Serialization Errors", NULL, ImGuiWindowFlags_AlwaysAutoResize))
+	if (ImGui::BeginPopupModal("Check Results", NULL, ImGuiWindowFlags_AlwaysAutoResize))
 	{
-		ImGui::Text("No serialization errors detected.");
-		ImGui::Text("This does not mean the DDOP will be accepted by a TC");
-		ImGui::Text("it only confirms the structure of the DDOP is valid.");
-		if (!logger.logHistory.empty())
-		{
-			ImGui::Separator();
-			ImGui::Text("Warnings:");
-
-			for (auto &logString : logger.logHistory)
-			{
-				ImGui::Text("%s", logString.logText.c_str());
-			}
-		}
+		render_validation_results();
 
 		ImGui::SetItemDefaultFocus();
-		if (ImGui::Button("OK", ImVec2(120, 0)))
-		{
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::EndPopup();
-	}
-	if (ImGui::BeginPopupModal("Serialization Errors", NULL, ImGuiWindowFlags_AlwaysAutoResize))
-	{
-		ImGui::Text("Serialization errors detected.");
-		ImGui::Separator();
-
-		for (auto &logString : logger.logHistory)
-		{
-			ImGui::Text("%s", logString.logText.c_str());
-		}
-
-		ImGui::SetItemDefaultFocus();
-		if (ImGui::Button("OK", ImVec2(120, 0)))
+		if (ImGui::Button("OK", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			ImGui::CloseCurrentPopup();
 		}
@@ -575,7 +486,7 @@ bool DDOPGeneratorGUI::render_menu_bar()
 		ImGui::Separator();
 
 		ImGui::SetItemDefaultFocus();
-		if (ImGui::Button("OK", ImVec2(120, 0)))
+		if (ImGui::Button("OK", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			currentPoolValid = true;
 			ImGui::CloseCurrentPopup();
@@ -598,6 +509,46 @@ bool DDOPGeneratorGUI::render_menu_bar()
 	return retVal;
 }
 
+void DDOPGeneratorGUI::render_validation_results()
+{
+	const std::size_t errorCount = static_cast<std::size_t>(std::count_if(validationFindings.begin(), validationFindings.end(), [](const DDOPValidationFinding &finding) {
+		return DDOPValidationFinding::Severity::Error == finding.severity;
+	}));
+
+	if (validationFindings.empty())
+	{
+		ImGui::Text("No problems found.");
+		ImGui::Text("The DDOP serializes, reads back as the same pool, and passes every ISO 11783-10 check this app makes.");
+	}
+	else
+	{
+		ImGui::Text("%zu error(s) and %zu warning(s).", errorCount, validationFindings.size() - errorCount);
+		ImGui::Text("An error stops the DDOP from being generated at all.");
+		ImGui::Text("A warning means it is generated, but a TC may reject it or read it as something else.");
+		ImGui::Separator();
+
+		ImGui::BeginChild("Findings", ImVec2(760.0f * ImGui::GetStyle().FontScaleDpi, 320.0f * ImGui::GetStyle().FontScaleDpi), true);
+
+		for (const auto &finding : validationFindings)
+		{
+			const bool isError = (DDOPValidationFinding::Severity::Error == finding.severity);
+
+			ImGui::PushStyleColor(ImGuiCol_Text, isError ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(1.0f, 1.0f, 0.0f, 1.0f));
+			ImGui::TextWrapped("%s: %s", isError ? "Error" : "Warning", finding.message.c_str());
+			ImGui::PopStyleColor();
+		}
+
+		if (0 != errorCount)
+		{
+			for (const auto &logString : logger.logHistory)
+			{
+				ImGui::TextWrapped("%s", logString.logText.c_str());
+			}
+		}
+		ImGui::EndChild();
+	}
+}
+
 /// @brief Renders a modal listing the logged errors of the last load attempt
 static void render_log_error_popup(const char *title, const char *heading)
 {
@@ -612,7 +563,7 @@ static void render_log_error_popup(const char *title, const char *heading)
 		}
 
 		ImGui::SetItemDefaultFocus();
-		if (ImGui::Button("OK", ImVec2(120, 0)))
+		if (ImGui::Button("OK", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			ImGui::CloseCurrentPopup();
 		}
@@ -620,55 +571,143 @@ static void render_log_error_popup(const char *title, const char *heading)
 	}
 }
 
-static std::unique_ptr<isobus::DeviceDescriptorObjectPool> make_pool()
+void DDOPGeneratorGUI::show_file_dialog(FileDialogAction action, std::uint8_t version)
 {
-	auto pool = std::make_unique<isobus::DeviceDescriptorObjectPool>();
-	pool->set_task_controller_compatibility_level((0 == FileDialog::versions_current_idx) ? 3 : 4);
-	return pool;
+	// Two menu items can fire in one frame, before the menu sees the first dialog or save modal
+	if ((nullptr != fileDialogHandoff) || saveModal)
+	{
+		return;
+	}
+	fileDialogAction = action;
+	fileDialogVersion = version;
+	fileDialogHandoff = std::make_shared<FileDialogHandoff>();
+	auto userdata = new std::shared_ptr<FileDialogHandoff>(fileDialogHandoff);
+
+	// Absolute, because the Linux portal is another process and would resolve a bare name against its own directory
+	std::string folder = lastFileName.substr(0, lastFileName.find_last_of("/\\") + 1);
+
+	if (folder.empty())
+	{
+		char *currentDirectory = SDL_GetCurrentDirectory();
+
+		if (nullptr != currentDirectory)
+		{
+			folder = currentDirectory;
+			SDL_free(currentDirectory);
+		}
+	}
+
+	if ((FileDialogAction::OpenDDOP == action) || (FileDialogAction::ImportTaskData == action))
+	{
+		SDL_ShowOpenFileDialog(on_file_dialog_closed, userdata, SDL_GL_GetCurrentWindow(), nullptr, 0, folder.c_str(), false);
+	}
+	else
+	{
+		std::string defaultLocation = lastFileName;
+
+		if ((FileDialogAction::ExportTaskData == action) || lastFileName.empty())
+		{
+			defaultLocation = folder + ((FileDialogAction::SaveDDOP == action) ? "device_descriptor_object_pool.ddop" : "TASKDATA.XML");
+		}
+		SDL_ShowSaveFileDialog(on_file_dialog_closed, userdata, SDL_GL_GetCurrentWindow(), nullptr, 0, defaultLocation.c_str());
+	}
+}
+
+void DDOPGeneratorGUI::on_file_dialog_closed(void *userdata, const char *const *filelist, int)
+{
+	auto handoff = static_cast<std::shared_ptr<FileDialogHandoff> *>(userdata);
+	{
+		const std::lock_guard<std::mutex> lock((*handoff)->mutex);
+
+		if (nullptr == filelist)
+		{
+			const char *error = SDL_GetError();
+			(*handoff)->error = ('\0' == error[0]) ? "unknown error" : error;
+		}
+		else if (nullptr != filelist[0])
+		{
+			// SDL's zenity backend splits a file name containing a newline into several entries
+			if (nullptr == filelist[1])
+			{
+				(*handoff)->path = filelist[0];
+			}
+			else
+			{
+				(*handoff)->error = "The file dialog returned more than one file";
+			}
+		}
+		(*handoff)->done = true;
+	}
+	delete handoff;
 }
 
 void DDOPGeneratorGUI::render_open_file_menu()
 {
 	bool importSelectedDevice = false;
 
-	if (FileDialog::file_dialog_open)
+	std::string selectedFileToRead;
+	std::string dialogError;
+	bool dialogClosed = false;
+
+	if (nullptr != fileDialogHandoff)
 	{
-		FileDialog::ShowFileDialog(&FileDialog::file_dialog_open, filePathBuffer, FILE_PATH_BUFFER_MAX_LENGTH, FileDialog::FileDialogType::OpenFile);
+		const std::lock_guard<std::mutex> lock(fileDialogHandoff->mutex);
+		dialogClosed = fileDialogHandoff->done;
+		selectedFileToRead.swap(fileDialogHandoff->path);
+		dialogError.swap(fileDialogHandoff->error);
 	}
-	else if (openFileDialogue || importTaskDataDialogue)
+
+	// Outside the lock, because this may free the mutex it holds
+	if (dialogClosed)
 	{
-		std::string selectedFileToRead(filePathBuffer);
-		memset(filePathBuffer, 0, FILE_PATH_BUFFER_MAX_LENGTH);
-		const bool importingTaskData = importTaskDataDialogue;
-		openFileDialogue = false;
-		importTaskDataDialogue = false;
+		fileDialogHandoff.reset();
+	}
 
-		if (!selectedFileToRead.empty())
+	if (!dialogError.empty())
+	{
+		logger.logHistory.clear();
+		LOG_ERROR("[DDOP]: %s", dialogError.c_str());
+		ImGui::OpenPopup("Error Opening File Dialog");
+	}
+	else if (!selectedFileToRead.empty())
+	{
+		logger.logHistory.clear();
+
+		if (FileDialogAction::SaveDDOP == fileDialogAction)
 		{
-			std::vector<std::uint8_t> loadedIopData;
-			std::error_code fileError;
-
-			logger.logHistory.clear();
+			currentObjectPool->set_task_controller_compatibility_level(fileDialogVersion);
+			ImGui::OpenPopup(save_ddop(selectedFileToRead) ? "Save Success" : "Save Failed");
+		}
+		else if (FileDialogAction::ExportTaskData == fileDialogAction)
+		{
+			ImGui::OpenPopup(export_task_data(selectedFileToRead) ? "Save Success" : "Save Failed");
+		}
+		else
+		{
+			// SDL takes UTF-8 paths on Windows too, where a narrow std::fstream uses the ANSI code page
+			SDL_PathInfo pathInfo;
+			loadedIopData.clear();
 			errorFileName = selectedFileToRead;
 
 			// A fifo or device node would block the read rather than fail it
-			if (std::filesystem::is_regular_file(selectedFileToRead, fileError))
+			if (SDL_GetPathInfo(selectedFileToRead.c_str(), &pathInfo) && (SDL_PATHTYPE_FILE == pathInfo.type))
 			{
-				try
+				std::size_t fileSize = 0;
+				auto fileData = static_cast<std::uint8_t *>(SDL_LoadFile(selectedFileToRead.c_str(), &fileSize));
+
+				if (nullptr != fileData)
 				{
-					loadedIopData = isobus::IOPFileInterface::read_iop_file(selectedFileToRead);
-				}
-				catch (const std::exception &)
-				{
-					// read_iop_file reserves whatever tellg reports, which throws for a file that reports no size
+					loadedIopData.assign(fileData, fileData + fileSize);
+					SDL_free(fileData);
 				}
 			}
 
 			if (loadedIopData.empty())
 			{
-				if (importingTaskData)
+				if (FileDialogAction::ImportTaskData == fileDialogAction)
 				{
-					LOG_ERROR("[DDOP]: Could not read \"%s\", or it is empty.", selectedFileToRead.c_str());
+					taskDataFileName = selectedFileToRead;
+					LOG_ERROR("[DDOP]: The file could not be read, or it is empty.");
 					ImGui::OpenPopup("Error Loading XML File");
 				}
 				else
@@ -676,8 +715,9 @@ void DDOPGeneratorGUI::render_open_file_menu()
 					ImGui::OpenPopup("Error Loading DDOP");
 				}
 			}
-			else if (importingTaskData)
+			else if (FileDialogAction::ImportTaskData == fileDialogAction)
 			{
+				taskDataFileName = selectedFileToRead;
 				pendingTaskData.assign(loadedIopData.begin(), loadedIopData.end());
 				taskDataDevices = list_task_data_devices(pendingTaskData);
 				selectedTaskDataDevice = 0;
@@ -697,13 +737,11 @@ void DDOPGeneratorGUI::render_open_file_menu()
 			}
 			else
 			{
-				const std::uint8_t selectedVersion = (0 == FileDialog::versions_current_idx) ? 3 : 4;
 				bool opened = false;
 
-				for (const std::uint8_t version : { selectedVersion, static_cast<std::uint8_t>((3 == selectedVersion) ? 4 : 3) })
+				for (const std::uint8_t version : { fileDialogVersion, static_cast<std::uint8_t>((3 == fileDialogVersion) ? 4 : 3) })
 				{
-					auto openedPool = std::make_unique<isobus::DeviceDescriptorObjectPool>();
-					openedPool->set_task_controller_compatibility_level(version);
+					auto openedPool = std::make_unique<isobus::DeviceDescriptorObjectPool>(version);
 
 					if (true == openedPool->deserialize_binary_object_pool(loadedIopData, isobus::NAME(0)))
 					{
@@ -736,13 +774,13 @@ void DDOPGeneratorGUI::render_open_file_menu()
 		ImGui::SetNextItemWidth(listWidth + ImGui::GetStyle().ScrollbarSize + 2.0f * ImGui::GetStyle().WindowPadding.x);
 		ImGui::ListBox("##Devices", &selectedTaskDataDevice, deviceLabels.data(), static_cast<int>(deviceLabels.size()));
 
-		if (ImGui::Button("OK", ImVec2(120, 0)))
+		if (ImGui::Button("OK", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			importSelectedDevice = true;
 			ImGui::CloseCurrentPopup();
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Cancel", ImVec2(120, 0)))
+		if (ImGui::Button("Cancel", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			ImGui::CloseCurrentPopup();
 		}
@@ -752,7 +790,7 @@ void DDOPGeneratorGUI::render_open_file_menu()
 	// After EndPopup, because a popup opened inside another modal never shows.
 	if (importSelectedDevice)
 	{
-		auto importedPool = make_pool();
+		auto importedPool = std::make_unique<isobus::DeviceDescriptorObjectPool>(fileDialogVersion);
 
 		if (import_task_data_device(pendingTaskData, static_cast<std::size_t>(selectedTaskDataDevice), *importedPool))
 		{
@@ -768,7 +806,8 @@ void DDOPGeneratorGUI::render_open_file_menu()
 	}
 
 	render_log_error_popup("Error Loading DDOP", (errorFileName + " could not be read, or is not a valid version 3 or version 4 DDOP.").c_str());
-	render_log_error_popup("Error Loading XML File", "There were errors reading the TASKDATA.XML:");
+	render_log_error_popup("Error Loading XML File", ("There were errors reading " + taskDataFileName + ":").c_str());
+	render_log_error_popup("Error Opening File Dialog", "The file dialog could not be shown. On Linux it needs a desktop portal or zenity.");
 }
 
 void DDOPGeneratorGUI::parseElementChildrenOfElement(std::uint16_t aObjectID)
@@ -1044,7 +1083,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 
 	{
 		const char *strings[] = { "24 hour", "12 hour (am/pm)", "Reserved", "N/A" };
-		if (ImGui::BeginListBox("Time Format", { 110, 100 }))
+		if (ImGui::BeginListBox("Time Format", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1066,7 +1105,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 	{
 		const char *strings[] = { "Comma", "Point", "Reserved", "N/A" };
 		ImGui::SameLine();
-		if (ImGui::BeginListBox("Decimal Symbol", { 110, 100 }))
+		if (ImGui::BeginListBox("Decimal Symbol", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1088,7 +1127,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 	{
 		const char *strings[] = { "ddmmyyyy", "ddyyyymm", "mmyyyydd", "mmddyyyy", "yyyymmdd", "yyyyddmm" };
 		ImGui::SameLine();
-		if (ImGui::BeginListBox("Date Format", { 110, 100 }))
+		if (ImGui::BeginListBox("Date Format", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1109,7 +1148,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 
 	{
 		const char *strings[] = { "Metric", "Imperial/US", "Reserved", "N/A" };
-		if (ImGui::BeginListBox("Distance Units", { 110, 100 }))
+		if (ImGui::BeginListBox("Distance Units", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1131,7 +1170,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 	{
 		const char *strings[] = { "Metric", "Imperial/US", "Reserved", "N/A" };
 		ImGui::SameLine();
-		if (ImGui::BeginListBox("Area Units", { 110, 100 }))
+		if (ImGui::BeginListBox("Area Units", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1153,7 +1192,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 	{
 		const char *strings[] = { "Metric", "Imperial", "US", "N/A" };
 		ImGui::SameLine();
-		if (ImGui::BeginListBox("Volume Units", { 110, 100 }))
+		if (ImGui::BeginListBox("Volume Units", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1174,7 +1213,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 
 	{
 		const char *strings[] = { "Metric", "Imperial", "US", "N/A" };
-		if (ImGui::BeginListBox("Mass Units", { 110, 100 }))
+		if (ImGui::BeginListBox("Mass Units", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1196,7 +1235,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 	{
 		const char *strings[] = { "Metric", "Imperial/US", "Reserved", "N/A" };
 		ImGui::SameLine();
-		if (ImGui::BeginListBox("Force Units", { 110, 100 }))
+		if (ImGui::BeginListBox("Force Units", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1218,7 +1257,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 	{
 		const char *strings[] = { "Metric", "Imperial/US", "Reserved", "N/A" };
 		ImGui::SameLine();
-		if (ImGui::BeginListBox("Temperature Units", { 110, 100 }))
+		if (ImGui::BeginListBox("Temperature Units", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1239,7 +1278,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 
 	{
 		const char *strings[] = { "Metric", "Imperial", "US", "N/A" };
-		if (ImGui::BeginListBox("Generic Units", { 110, 100 }))
+		if (ImGui::BeginListBox("Generic Units", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -1261,7 +1300,7 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 	{
 		const char *strings[] = { "Metric", "Imperial/US", "Reserved", "N/A" };
 		ImGui::SameLine();
-		if (ImGui::BeginListBox("Pressure Units", { 110, 100 }))
+		if (ImGui::BeginListBox("Pressure Units", { 110 * ImGui::GetStyle().FontScaleDpi, 100 * ImGui::GetStyle().FontScaleDpi }))
 		{
 			for (int i = 0; i < IM_ARRAYSIZE(strings); i++)
 			{
@@ -2156,158 +2195,21 @@ void DDOPGeneratorGUI::render_save()
 	{
 		ImGui::Text("Are you sure you want to overwrite %s?", lastFileName.c_str());
 		ImGui::Separator();
-		if (ImGui::Button("Save", ImVec2(120, 0)))
+		if (ImGui::Button("Save", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			ImGui::CloseCurrentPopup();
-			std::vector<std::uint8_t> binaryDDOP;
 			logger.logHistory.clear();
-			auto serializationSuccess = currentObjectPool->generate_binary_object_pool(binaryDDOP);
-
-			if (serializationSuccess)
-			{
-				std::ofstream outFile(lastFileName, std::ios_base::trunc | std::ios_base::binary);
-
-				if (outFile)
-				{
-					outFile.write(reinterpret_cast<char *>(binaryDDOP.data()), binaryDDOP.size());
-					shouldShowSaveSucceeded = true;
-				}
-				else
-				{
-					shouldShowSaveFailed = true;
-				}
-			}
-			else
-			{
-				shouldShowSaveFailed = true;
-			}
+			shouldShowSaveSucceeded = save_ddop(lastFileName);
+			shouldShowSaveFailed = !shouldShowSaveSucceeded;
 		}
 		ImGui::SameLine();
-		if (ImGui::Button("Cancel", ImVec2(120, 0)))
+		if (ImGui::Button("Cancel", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			ImGui::CloseCurrentPopup();
 			saveModal = false;
 		}
 		ImGui::EndPopup();
 	}
-	if (ImGui::BeginPopupModal("##Save As Modal", NULL, ImGuiWindowFlags_AlwaysAutoResize))
-	{
-		if (ImGui::IsWindowAppearing() && (nullptr != currentObjectPool))
-		{
-			versionIndex = (4 == currentObjectPool->get_task_controller_compatibility_level()) ? 1 : 0;
-		}
-
-		ImGui::Text("Enter file name");
-		ImGui::Separator();
-
-		ImGui::InputText("File Name", filePathBuffer, IM_ARRAYSIZE(filePathBuffer));
-		const char *versions[] = { "Version 3", "Version 4" };
-		ImGui::ListBox("TC Version", &versionIndex, versions, IM_ARRAYSIZE(versions), 2);
-
-		ImGui::SetItemDefaultFocus();
-		if (ImGui::Button("Save", ImVec2(120, 0)))
-		{
-			ImGui::CloseCurrentPopup();
-
-			if ((nullptr != currentObjectPool) && currentPoolValid)
-			{
-				if (0 == versionIndex)
-				{
-					currentObjectPool->set_task_controller_compatibility_level(3);
-				}
-				else
-				{
-					currentObjectPool->set_task_controller_compatibility_level(4);
-				}
-
-				std::vector<std::uint8_t> binaryDDOP;
-				logger.logHistory.clear();
-				auto serializationSuccess = currentObjectPool->generate_binary_object_pool(binaryDDOP);
-
-				if (serializationSuccess)
-				{
-					auto fileName = std::string(filePathBuffer);
-
-					if (fileName.empty())
-					{
-						fileName = "device_descriptor_object_pool.ddop";
-					}
-					std::ofstream outFile(fileName, std::ios_base::trunc | std::ios_base::binary);
-
-					if (outFile)
-					{
-						outFile.write(reinterpret_cast<char *>(binaryDDOP.data()), binaryDDOP.size());
-						lastFileName = fileName;
-						shouldShowSaveSucceeded = true;
-					}
-					else
-					{
-						shouldShowSaveFailed = true;
-					}
-				}
-				else
-				{
-					shouldShowSaveFailed = true;
-				}
-			}
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("Cancel", ImVec2(120, 0)))
-		{
-			ImGui::CloseCurrentPopup();
-			saveAsModal = false;
-		}
-		ImGui::EndPopup();
-	}
-
-	if (ImGui::BeginPopupModal("##Export Modal", NULL, ImGuiWindowFlags_AlwaysAutoResize))
-	{
-		ImGui::Text("Enter file name");
-		ImGui::Separator();
-
-		ImGui::InputText("File Name", filePathBuffer, IM_ARRAYSIZE(filePathBuffer));
-
-		ImGui::SetItemDefaultFocus();
-		if (ImGui::Button("Export", ImVec2(120, 0)))
-		{
-			ImGui::CloseCurrentPopup();
-
-			if ((nullptr != currentObjectPool) && currentPoolValid)
-			{
-				std::string taskDataXML;
-				logger.logHistory.clear();
-
-				if (currentObjectPool->generate_task_data_iso_xml(taskDataXML))
-				{
-					const char *fileName = (0 == filePathBuffer[0]) ? "TASKDATA.XML" : filePathBuffer;
-
-					errno = 0;
-					std::ofstream outFile(fileName, std::ios_base::trunc);
-					outFile << taskDataXML;
-					outFile.close();
-
-					shouldShowSaveSucceeded = outFile.good();
-					shouldShowSaveFailed = !outFile.good();
-
-					if (shouldShowSaveFailed)
-					{
-						LOG_ERROR("[DDOP]: Could not write \"%s\": %s", fileName, (0 != errno) ? std::strerror(errno) : "unknown error");
-					}
-				}
-				else
-				{
-					shouldShowSaveFailed = true;
-				}
-			}
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("Cancel", ImVec2(120, 0)))
-		{
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::EndPopup();
-	}
-
 	if (shouldShowSaveFailed)
 	{
 		ImGui::OpenPopup("Save Failed");
@@ -2321,10 +2223,9 @@ void DDOPGeneratorGUI::render_save()
 	{
 		ImGui::Text("File was saved.");
 
-		if (ImGui::Button("OK", ImVec2(120, 0)))
+		if (ImGui::Button("OK", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			ImGui::CloseCurrentPopup();
-			saveAsModal = false;
 			saveModal = false;
 		}
 		ImGui::EndPopup();
@@ -2339,14 +2240,42 @@ void DDOPGeneratorGUI::render_save()
 			ImGui::Text("%s", logString.logText.c_str());
 		}
 
-		if (ImGui::Button("OK", ImVec2(120, 0)))
+		if (ImGui::Button("OK", ImVec2(120 * ImGui::GetStyle().FontScaleDpi, 0)))
 		{
 			ImGui::CloseCurrentPopup();
-			saveAsModal = false;
 			saveModal = false;
 		}
 		ImGui::EndPopup();
 	}
+}
+
+static bool write_file(const std::string &path, const void *data, std::size_t size)
+{
+	const bool retVal = SDL_SaveFile(path.c_str(), data, size);
+
+	if (!retVal)
+	{
+		LOG_ERROR("[DDOP]: Could not write \"%s\": %s", path.c_str(), SDL_GetError());
+	}
+	return retVal;
+}
+
+bool DDOPGeneratorGUI::save_ddop(const std::string &path)
+{
+	std::vector<std::uint8_t> binaryDDOP;
+	const bool retVal = currentObjectPool->generate_binary_object_pool(binaryDDOP) && write_file(path, binaryDDOP.data(), binaryDDOP.size());
+
+	if (retVal)
+	{
+		lastFileName = path;
+	}
+	return retVal;
+}
+
+bool DDOPGeneratorGUI::export_task_data(const std::string &path)
+{
+	std::string taskDataXML;
+	return currentObjectPool->generate_task_data_iso_xml(taskDataXML) && write_file(path, taskDataXML.data(), taskDataXML.size());
 }
 
 void DDOPGeneratorGUI::render_all_objects()
