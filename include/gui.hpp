@@ -124,6 +124,7 @@ private:
 	std::array<bool, 8> triggerBitfieldBuffer = { false };
 	FileDialogAction fileDialogAction = FileDialogAction::OpenDDOP;
 	bool saveModal = false;
+	bool showSectionLayout = false;
 	bool currentPoolValid = false;
 };
 
