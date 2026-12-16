@@ -369,7 +369,7 @@ static bool draw_sections(const std::vector<FlatSection> &sections, bool toScale
 		if ((0xFFFF != sections[i].objectID) && (selectedObjectID == sections[i].objectID))
 		{
 			const auto rectangle = barRectangle(i);
-			drawList->AddRect(rectangle.first, rectangle.second, SELECTED_BORDER_COLOR, 0.0f, 0, 3.0f);
+			drawList->AddRect(rectangle.first, rectangle.second, SELECTED_BORDER_COLOR, 0.0f, 3.0f);
 		}
 	}
 
