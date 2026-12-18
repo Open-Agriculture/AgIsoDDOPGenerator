@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <sstream>
@@ -219,7 +220,9 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 						ImGui::Text("Object Type: ");
 						ImGui::SameLine();
 						ImGui::Text("%s", (get_object_type_string(selectedObject->get_object_type()) + " (" + selectedObject->get_table_id() + ") ").c_str());
+						ImGui::PushID(selectedObjectID);
 						render_current_selected_object_settings(selectedObject);
+						ImGui::PopID();
 						ImGui::Separator();
 						ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 0.0f, 0.0f, 0.8f));
 						ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 0.0f, 0.0f, 0.7f));
@@ -247,6 +250,22 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 					}
 				}
 				ImGui::EndChild();
+
+				if (0xFFFF != nextSelectedObjectID)
+				{
+					const auto nextObject = currentObjectPool->get_object_by_id(nextSelectedObjectID);
+
+					if (nullptr != nextObject)
+					{
+						selectedObjectID = nextSelectedObjectID;
+						on_selected_object_changed(nextObject);
+					}
+					else
+					{
+						selectedObjectID = 0xFFFF;
+					}
+					nextSelectedObjectID = 0xFFFF;
+				}
 			}
 
 			ImGui::End();
@@ -258,13 +277,11 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 
 				if (ImGui::Begin("Section Layout", &showSectionLayout))
 				{
-					if (render_section_layout(*currentObjectPool, selectedObjectID))
+					std::uint16_t clickedObjectID = selectedObjectID;
+
+					if (render_section_layout(*currentObjectPool, clickedObjectID))
 					{
-						auto selectedObject = currentObjectPool->get_object_by_id(selectedObjectID);
-						if (nullptr != selectedObject)
-						{
-							on_selected_object_changed(selectedObject);
-						}
+						select_object(clickedObjectID);
 					}
 				}
 				ImGui::End();
@@ -319,7 +336,7 @@ bool DDOPGeneratorGUI::render_menu_bar()
 				                              "1.0.0",
 				                              "0",
 				                              "0",
-				                              std::array<std::uint8_t, 7>(),
+				                              { 'e', 'n', 0x00, 0x00, 0x00, 0x00, 0xFF },
 				                              std::vector<std::uint8_t>(),
 				                              0);
 			}
@@ -434,31 +451,27 @@ bool DDOPGeneratorGUI::render_menu_bar()
 		{
 			if (true == ImGui::MenuItem("Device Element"))
 			{
-				currentObjectPool->add_device_element("Designator", 0, 0xFFFF, isobus::task_controller_object::DeviceElementObject::Type::Function, get_first_unused_id());
-				auto newObject = currentObjectPool->get_object_by_index(currentObjectPool->size() - 1);
-				on_selected_object_changed(newObject);
-				selectedObjectID = newObject->get_object_id();
+				const auto newID = get_first_unused_id();
+				currentObjectPool->add_device_element("Designator", 0, 0xFFFF, isobus::task_controller_object::DeviceElementObject::Type::Function, newID);
+				select_object(newID);
 			}
 			if (true == ImGui::MenuItem("Device Process Data"))
 			{
-				currentObjectPool->add_device_process_data("Designator", 0, 0xFFFF, 0, 0, get_first_unused_id());
-				auto newObject = currentObjectPool->get_object_by_index(currentObjectPool->size() - 1);
-				on_selected_object_changed(newObject);
-				selectedObjectID = newObject->get_object_id();
+				const auto newID = get_first_unused_id();
+				currentObjectPool->add_device_process_data("Designator", 0, 0xFFFF, 0, 0, newID);
+				select_object(newID);
 			}
 			if (true == ImGui::MenuItem("Device Property"))
 			{
-				currentObjectPool->add_device_property("Designator", 0, 0, 0xFFFF, get_first_unused_id());
-				auto newObject = currentObjectPool->get_object_by_index(currentObjectPool->size() - 1);
-				on_selected_object_changed(newObject);
-				selectedObjectID = newObject->get_object_id();
+				const auto newID = get_first_unused_id();
+				currentObjectPool->add_device_property("Designator", 0, 0, 0xFFFF, newID);
+				select_object(newID);
 			}
 			if (true == ImGui::MenuItem("Device Value Presentation"))
 			{
-				currentObjectPool->add_device_value_presentation("Designator", 0, 0.0f, 0, get_first_unused_id());
-				auto newObject = currentObjectPool->get_object_by_index(currentObjectPool->size() - 1);
-				on_selected_object_changed(newObject);
-				selectedObjectID = newObject->get_object_id();
+				const auto newID = get_first_unused_id();
+				currentObjectPool->add_device_value_presentation("Designator", 0, 1.0f, 0, newID);
+				select_object(newID);
 			}
 			ImGui::EndMenu();
 		}
@@ -862,8 +875,7 @@ void DDOPGeneratorGUI::parseElementChildrenOfElement(std::uint16_t aObjectID)
 
 			if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 			{
-				selectedObjectID = currentElement->get_object_id();
-				on_selected_object_changed(currentElement);
+				select_object(currentElement->get_object_id());
 			}
 
 			if (isElementOpen)
@@ -905,8 +917,7 @@ void DDOPGeneratorGUI::parseChildren(std::shared_ptr<isobus::task_controller_obj
 
 				if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 				{
-					selectedObjectID = currentChild->get_object_id();
-					on_selected_object_changed(currentChild);
+					select_object(currentChild->get_object_id());
 				}
 			}
 
@@ -951,8 +962,7 @@ void DDOPGeneratorGUI::render_object_tree()
 
 				if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 				{
-					selectedObjectID = lpObject->get_object_id();
-					on_selected_object_changed(lpObject);
+					select_object(lpObject->get_object_id());
 				}
 
 				if (isOpen)
@@ -986,14 +996,10 @@ void DDOPGeneratorGUI::render_object_tree()
 template<typename T>
 void DDOPGeneratorGUI::render_ddi_setting(std::shared_ptr<T> object)
 {
-	ImGui::InputInt("DDI", &ddiBuffer);
-	if (ddiBuffer < 0)
+	if (ImGui::InputInt("DDI", &ddiBuffer))
 	{
-		ddiBuffer = 0;
-	}
-	else if (ddiBuffer > 0xFFFF)
-	{
-		ddiBuffer = 0xFFFF;
+		ddiBuffer = std::clamp(ddiBuffer, 0, 0xFFFF);
+		object->set_ddi(static_cast<std::uint16_t>(ddiBuffer));
 	}
 
 	auto ddi = static_cast<std::uint16_t>(ddiBuffer);
@@ -1011,46 +1017,22 @@ void DDOPGeneratorGUI::render_ddi_setting(std::shared_ptr<T> object)
 	{
 		ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "Not in ISO 11783-11");
 	}
-
-	if (ddi != object->get_ddi())
-	{
-		object->set_ddi(ddi);
-	}
 }
 
 void DDOPGeneratorGUI::render_designator_setting(std::shared_ptr<isobus::task_controller_object::Object> object)
 {
-	ImGui::InputText("Designator", designatorBuffer, IM_ARRAYSIZE(designatorBuffer));
-
-	auto designator = std::string(designatorBuffer);
-	if (designator != object->get_designator())
+	if (ImGui::InputText("Designator", designatorBuffer, IM_ARRAYSIZE(designatorBuffer)))
 	{
-		object->set_designator(designator);
+		object->set_designator(std::string(designatorBuffer));
 	}
 }
 
 void DDOPGeneratorGUI::render_object_id_setting(std::shared_ptr<isobus::task_controller_object::Object> object)
 {
-	ImGui::BeginDisabled();
-	ImGui::InputInt("Object ID", &objectIDBuffer);
-	if (objectIDBuffer < 0)
-	{
-		objectIDBuffer = 0;
-	}
-	else if (objectIDBuffer > 0xFFFF)
-	{
-		objectIDBuffer = 0xFFFF;
-	}
+	int objectID = object->get_object_id();
 
-	if ((objectIDBuffer != object->get_object_id()) &&
-	    (!currentObjectPool->get_object_by_id(objectIDBuffer)))
-	{
-		object->set_object_id(objectIDBuffer);
-	}
-	else
-	{
-		objectIDBuffer = object->get_object_id();
-	}
+	ImGui::BeginDisabled();
+	ImGui::InputInt("Object ID", &objectID);
 	ImGui::EndDisabled();
 }
 
@@ -1058,54 +1040,40 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 {
 	render_designator_setting(object);
 
-	ImGui::InputText("Software Version", softwareVersionBuffer, IM_ARRAYSIZE(softwareVersionBuffer));
-
-	auto version = std::string(softwareVersionBuffer);
-	if (version != object->get_software_version())
+	if (ImGui::InputText("Software Version", softwareVersionBuffer, IM_ARRAYSIZE(softwareVersionBuffer)))
 	{
-		object->set_software_version(version);
+		object->set_software_version(std::string(softwareVersionBuffer));
 	}
 
-	ImGui::InputText("Serial Number", serialNumberBuffer, IM_ARRAYSIZE(serialNumberBuffer));
-
-	auto serial = std::string(serialNumberBuffer);
-	if (serial != object->get_serial_number())
+	if (ImGui::InputText("Serial Number", serialNumberBuffer, IM_ARRAYSIZE(serialNumberBuffer)))
 	{
-		object->set_serial_number(serial);
+		object->set_serial_number(std::string(serialNumberBuffer));
 	}
 
-	ImGui::InputText("Structure Label", structureLabelBuffer, IM_ARRAYSIZE(structureLabelBuffer));
-
-	auto structureLabel = std::string(structureLabelBuffer);
-	if (structureLabel != object->get_structure_label())
+	if (ImGui::InputText("Structure Label", structureLabelBuffer, IM_ARRAYSIZE(structureLabelBuffer)))
 	{
-		object->set_structure_label(structureLabel);
+		object->set_structure_label(std::string(structureLabelBuffer));
 	}
 
-	ImGui::InputText("Extended Structure Label", extendedStructureLabelBuffer, IM_ARRAYSIZE(extendedStructureLabelBuffer));
-
-	auto extendedStructureLabel = std::string(extendedStructureLabelBuffer);
-	std::vector<std::uint8_t> convertedLabel(extendedStructureLabel.begin(), extendedStructureLabel.end());
-	if (convertedLabel != object->get_extended_structure_label())
+	if (ImGui::InputText("Extended Structure Label", extendedStructureLabelBuffer, IM_ARRAYSIZE(extendedStructureLabelBuffer)))
 	{
-		object->set_extended_structure_label(convertedLabel);
+		const auto extendedStructureLabel = std::string(extendedStructureLabelBuffer);
+		object->set_extended_structure_label(std::vector<std::uint8_t>(extendedStructureLabel.begin(), extendedStructureLabel.end()));
 	}
 
-	ImGui::InputText("ISO NAME (hex)", hexIsoNameBuffer, IM_ARRAYSIZE(hexIsoNameBuffer));
-
-	char **nameEnd = nullptr;
-	std::string tempNAME(hexIsoNameBuffer);
-	auto integerISONAME = strtoull(tempNAME.c_str(), nameEnd, 16);
-
-	if (integerISONAME != object->get_iso_name())
+	if (ImGui::InputText("ISO NAME (hex)", hexIsoNameBuffer, IM_ARRAYSIZE(hexIsoNameBuffer)))
 	{
-		object->set_iso_name(integerISONAME);
+		object->set_iso_name(std::strtoull(hexIsoNameBuffer, nullptr, 16));
 	}
 
 	ImGui::SeparatorText("Localization Label");
 
-	ImGui::InputText("Language Code", languageCodeBuffer, IM_ARRAYSIZE(languageCodeBuffer));
-	languageCode = std::string(languageCodeBuffer);
+	const auto labelBeforeEdit = generate_localization_label();
+
+	if (ImGui::InputText("Language Code", languageCodeBuffer, IM_ARRAYSIZE(languageCodeBuffer)))
+	{
+		languageCode = std::string(languageCodeBuffer);
+	}
 
 	{
 		const char *strings[] = { "24 hour", "12 hour (am/pm)", "Reserved", "N/A" };
@@ -1345,12 +1313,11 @@ void DDOPGeneratorGUI::render_device_settings(std::shared_ptr<isobus::task_contr
 		}
 	}
 
-	auto localizationData = generate_localization_label();
-	auto currentLocalization = object->get_localization_label();
+	const auto labelAfterEdit = generate_localization_label();
 
-	if (localizationData != currentLocalization)
+	if (labelAfterEdit != labelBeforeEdit)
 	{
-		object->set_localization_label(localizationData);
+		object->set_localization_label(labelAfterEdit);
 	}
 }
 
@@ -1377,39 +1344,20 @@ void DDOPGeneratorGUI::render_device_element_settings(std::shared_ptr<isobus::ta
 		ImGui::EndCombo();
 	}
 
-	ImGui::InputInt("Element Number", &elementNumberBuffer);
-
-	if (elementNumberBuffer > 4095)
+	if (ImGui::InputInt("Element Number", &elementNumberBuffer))
 	{
-		// 12 bits is the max element
-		elementNumberBuffer = 4095;
-	}
-	else if (elementNumberBuffer < 0)
-	{
-		elementNumberBuffer = 0;
-	}
-
-	if (object->get_element_number() != elementNumberBuffer)
-	{
+		elementNumberBuffer = std::clamp(elementNumberBuffer, 0, 4095); // 12 bits is the max element
 		object->set_element_number(elementNumberBuffer);
 	}
 
 	render_object_id_setting(object);
 
-	ImGui::InputInt("Parent Object ID", &parentObjectBuffer);
-
-	if (parentObjectBuffer < 0)
+	if (ImGui::InputInt("Parent Object ID", &parentObjectBuffer))
 	{
-		parentObjectBuffer = 0xFFFF;
-	}
-
-	if (object->get_parent_object() > 0xFFFF)
-	{
-		parentObjectBuffer = 0xFFFF;
-	}
-
-	if (parentObjectBuffer != object->get_parent_object())
-	{
+		if ((parentObjectBuffer < 0) || (parentObjectBuffer > 0xFFFF))
+		{
+			parentObjectBuffer = 0xFFFF;
+		}
 		object->set_parent_object(parentObjectBuffer);
 	}
 
@@ -1485,25 +1433,37 @@ void DDOPGeneratorGUI::render_device_process_data_settings(std::shared_ptr<isobu
 
 	render_object_id_setting(object);
 
-	ImGui::InputInt("Presentation Object ID", &presentationObjectBuffer);
-	if (presentationObjectBuffer < 0)
+	if (ImGui::InputInt("Presentation Object ID", &presentationObjectBuffer))
 	{
-		presentationObjectBuffer = 0;
-	}
-	else if (presentationObjectBuffer > 0xFFFF)
-	{
-		presentationObjectBuffer = 0xFFFF;
-	}
-
-	if (presentationObjectBuffer != object->get_device_value_presentation_object_id())
-	{
+		presentationObjectBuffer = std::clamp(presentationObjectBuffer, 0, 0xFFFF);
 		object->set_device_value_presentation_object_id(presentationObjectBuffer);
 	}
 
+	int propertiesBitfield = object->get_properties_bitfield();
+
 	ImGui::Text("Properties");
-	ImGui::Checkbox("Member of Default Set", &propertiesBitfieldBuffer[0]);
-	ImGui::Checkbox("Settable", &propertiesBitfieldBuffer[1]);
-	ImGui::Checkbox("Control Source", &propertiesBitfieldBuffer[2]);
+	bool propertiesEdited = ImGui::CheckboxFlags("Member of Default Set", &propertiesBitfield, 1 << 0);
+
+	if (ImGui::CheckboxFlags("Settable", &propertiesBitfield, 1 << 1))
+	{
+		propertiesEdited = true;
+
+		// Mutually exclusive with Control Source
+		if (0 != (propertiesBitfield & (1 << 1)))
+		{
+			propertiesBitfield &= ~(1 << 2);
+		}
+	}
+
+	if (ImGui::CheckboxFlags("Control Source", &propertiesBitfield, 1 << 2))
+	{
+		propertiesEdited = true;
+
+		if (0 != (propertiesBitfield & (1 << 2)))
+		{
+			propertiesBitfield &= ~(1 << 1);
+		}
+	}
 	ImGui::SameLine();
 	ImGui::TextDisabled("(?)");
 	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
@@ -1515,35 +1475,23 @@ void DDOPGeneratorGUI::render_device_process_data_settings(std::shared_ptr<isobu
 		ImGui::EndTooltip();
 	}
 
-	// Mutually exclusive bits
-	if (propertiesBitfieldBuffer[1] && propertiesBitfieldBuffer[2])
+	if (propertiesEdited)
 	{
-		propertiesBitfieldBuffer[2] = false;
+		object->set_properties_bitfield(static_cast<std::uint8_t>(propertiesBitfield));
 	}
 
-	std::uint8_t propertiesBitfield = static_cast<std::uint8_t>(propertiesBitfieldBuffer[0]) |
-	  (static_cast<std::uint8_t>(propertiesBitfieldBuffer[1]) << 1) |
-	  (static_cast<std::uint8_t>(propertiesBitfieldBuffer[2]) << 2);
-	if (propertiesBitfield != object->get_properties_bitfield())
-	{
-		object->set_properties_bitfield(propertiesBitfield);
-	}
+	int triggerBitfield = object->get_trigger_methods_bitfield();
 
 	ImGui::Text("Trigger Settings");
-	ImGui::Checkbox("Time Interval", &triggerBitfieldBuffer[0]);
-	ImGui::Checkbox("Distance Interval", &triggerBitfieldBuffer[1]);
-	ImGui::Checkbox("Threshold Limits", &triggerBitfieldBuffer[2]);
-	ImGui::Checkbox("On Change", &triggerBitfieldBuffer[3]);
-	ImGui::Checkbox("Total", &triggerBitfieldBuffer[4]);
+	bool triggersEdited = ImGui::CheckboxFlags("Time Interval", &triggerBitfield, 1 << 0);
+	triggersEdited |= ImGui::CheckboxFlags("Distance Interval", &triggerBitfield, 1 << 1);
+	triggersEdited |= ImGui::CheckboxFlags("Threshold Limits", &triggerBitfield, 1 << 2);
+	triggersEdited |= ImGui::CheckboxFlags("On Change", &triggerBitfield, 1 << 3);
+	triggersEdited |= ImGui::CheckboxFlags("Total", &triggerBitfield, 1 << 4);
 
-	std::uint8_t triggerBitfield = static_cast<std::uint8_t>(triggerBitfieldBuffer[0]) |
-	  (static_cast<std::uint8_t>(triggerBitfieldBuffer[1]) << 1) |
-	  (static_cast<std::uint8_t>(triggerBitfieldBuffer[2]) << 2) |
-	  (static_cast<std::uint8_t>(triggerBitfieldBuffer[3]) << 3) |
-	  (static_cast<std::uint8_t>(triggerBitfieldBuffer[4]) << 4);
-	if (triggerBitfield != object->get_trigger_methods_bitfield())
+	if (triggersEdited)
 	{
-		object->set_trigger_methods_bitfield(triggerBitfield);
+		object->set_trigger_methods_bitfield(static_cast<std::uint8_t>(triggerBitfield));
 	}
 }
 
@@ -1553,24 +1501,14 @@ void DDOPGeneratorGUI::render_device_property_settings(std::shared_ptr<isobus::t
 
 	render_ddi_setting(object);
 
-	ImGui::InputInt("Value", &valueBuffer);
-	if (valueBuffer != object->get_value())
+	if (ImGui::InputInt("Value", &valueBuffer))
 	{
 		object->set_value(valueBuffer);
 	}
 
-	ImGui::InputInt("Presentation Object ID", &presentationObjectBuffer);
-	if (presentationObjectBuffer < 0)
+	if (ImGui::InputInt("Presentation Object ID", &presentationObjectBuffer))
 	{
-		presentationObjectBuffer = 0;
-	}
-	else if (presentationObjectBuffer > 0xFFFF)
-	{
-		presentationObjectBuffer = 0xFFFF;
-	}
-
-	if (presentationObjectBuffer != object->get_device_value_presentation_object_id())
-	{
+		presentationObjectBuffer = std::clamp(presentationObjectBuffer, 0, 0xFFFF);
 		object->set_device_value_presentation_object_id(presentationObjectBuffer);
 	}
 
@@ -1581,35 +1519,25 @@ void DDOPGeneratorGUI::render_device_presentation_settings(std::shared_ptr<isobu
 {
 	render_designator_setting(object);
 
-	ImGui::InputFloat("Scale", &scaleBuffer, 0.0f, 0.0f, "%.9f");
-	if (scaleBuffer > 100000000.0f)
-	{
-		scaleBuffer = 100000000.0f;
-	}
-	else if (scaleBuffer < 0.000000001f)
-	{
-		scaleBuffer = 0.000000001f;
-	}
+	// Without live edit, losing focus re-reads the 9-decimal text and rounds a scale such as 1/3600 that was never edited
+	ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
+	const bool scaleEdited = ImGui::InputFloat("Scale", &scaleBuffer, 0.0f, 0.0f, "%.9f");
+	ImGui::PopItemFlag();
 
-	if (object->get_scale() != scaleBuffer)
+	if (scaleEdited)
 	{
+		scaleBuffer = std::clamp(scaleBuffer, 0.000000001f, 100000000.0f);
 		object->set_scale(scaleBuffer);
 	}
 
-	ImGui::InputInt("Offset", &offsetBuffer);
-	if (object->get_offset() != offsetBuffer)
+	if (ImGui::InputInt("Offset", &offsetBuffer))
 	{
 		object->set_offset(offsetBuffer);
 	}
 
-	ImGui::InputInt("Number Decimals", &numberDecimalsBuffer);
-	if (numberDecimalsBuffer > 7)
+	if (ImGui::InputInt("Number Decimals", &numberDecimalsBuffer))
 	{
-		numberDecimalsBuffer = 7;
-	}
-
-	if (object->get_number_of_decimals() != numberDecimalsBuffer)
-	{
+		numberDecimalsBuffer = std::clamp(numberDecimalsBuffer, 0, 7);
 		object->set_number_of_decimals(numberDecimalsBuffer);
 	}
 
@@ -1826,8 +1754,7 @@ void DDOPGeneratorGUI::render_device_process_data_components(std::shared_ptr<iso
 
 			if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 			{
-				selectedObjectID = currentPresentation->get_object_id();
-				on_selected_object_changed(currentPresentation);
+				select_object(currentPresentation->get_object_id());
 			}
 
 			if (isOpen)
@@ -1867,8 +1794,7 @@ void DDOPGeneratorGUI::render_device_property_components(std::shared_ptr<isobus:
 
 			if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 			{
-				selectedObjectID = currentDVP->get_object_id();
-				on_selected_object_changed(currentDVP);
+				select_object(currentDVP->get_object_id());
 			}
 
 			if (isOpen)
@@ -1887,11 +1813,15 @@ void DDOPGeneratorGUI::render_device_presentation_components(std::shared_ptr<iso
 	ImGui::Text("Scale: %f", object->get_scale());
 }
 
+void DDOPGeneratorGUI::select_object(std::uint16_t objectID)
+{
+	nextSelectedObjectID = objectID;
+}
+
 void DDOPGeneratorGUI::on_selected_object_changed(std::shared_ptr<isobus::task_controller_object::Object> newObject)
 {
 	memset(designatorBuffer, 0, sizeof(designatorBuffer));
 	memcpy(designatorBuffer, newObject->get_designator().c_str(), newObject->get_designator().length() <= 128 ? newObject->get_designator().length() : 128);
-	objectIDBuffer = newObject->get_object_id();
 	addChildComboIndex = 0;
 
 	switch (newObject->get_object_type())
@@ -1952,14 +1882,6 @@ void DDOPGeneratorGUI::on_selected_object_changed(std::shared_ptr<isobus::task_c
 			auto object = std::dynamic_pointer_cast<isobus::task_controller_object::DeviceProcessDataObject>(newObject);
 			presentationObjectBuffer = object->get_device_value_presentation_object_id();
 			ddiBuffer = object->get_ddi();
-
-			for (std::uint8_t i = 0; i < 8; i++)
-			{
-				propertiesBitfieldBuffer[i] = false;
-				triggerBitfieldBuffer[i] = false;
-				propertiesBitfieldBuffer[i] = static_cast<bool>((object->get_properties_bitfield() >> i) & 0x01);
-				triggerBitfieldBuffer[i] = static_cast<bool>((object->get_trigger_methods_bitfield() >> i) & 0x01);
-			}
 		}
 		break;
 
@@ -2325,8 +2247,7 @@ void DDOPGeneratorGUI::render_all_objects()
 
 				if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 				{
-					selectedObjectID = currentObject->get_object_id();
-					on_selected_object_changed(currentObject);
+					select_object(currentObject->get_object_id());
 				}
 
 				if (isOpen)
