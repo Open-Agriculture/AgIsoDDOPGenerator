@@ -219,7 +219,9 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 						ImGui::Text("Object Type: ");
 						ImGui::SameLine();
 						ImGui::Text("%s", (get_object_type_string(selectedObject->get_object_type()) + " (" + selectedObject->get_table_id() + ") ").c_str());
+						ImGui::PushID(selectedObjectID);
 						render_current_selected_object_settings(selectedObject);
+						ImGui::PopID();
 						ImGui::Separator();
 						ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 0.0f, 0.0f, 0.8f));
 						ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 0.0f, 0.0f, 0.7f));
@@ -247,6 +249,22 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 					}
 				}
 				ImGui::EndChild();
+
+				if (0xFFFF != nextSelectedObjectID)
+				{
+					const auto nextObject = currentObjectPool->get_object_by_id(nextSelectedObjectID);
+
+					if (nullptr != nextObject)
+					{
+						selectedObjectID = nextSelectedObjectID;
+						on_selected_object_changed(nextObject);
+					}
+					else
+					{
+						selectedObjectID = 0xFFFF;
+					}
+					nextSelectedObjectID = 0xFFFF;
+				}
 			}
 
 			ImGui::End();
@@ -258,13 +276,11 @@ void DDOPGeneratorGUI::start(const std::string &fileToOpen)
 
 				if (ImGui::Begin("Section Layout", &showSectionLayout))
 				{
-					if (render_section_layout(*currentObjectPool, selectedObjectID))
+					std::uint16_t clickedObjectID = selectedObjectID;
+
+					if (render_section_layout(*currentObjectPool, clickedObjectID))
 					{
-						auto selectedObject = currentObjectPool->get_object_by_id(selectedObjectID);
-						if (nullptr != selectedObject)
-						{
-							on_selected_object_changed(selectedObject);
-						}
+						select_object(clickedObjectID);
 					}
 				}
 				ImGui::End();
@@ -434,31 +450,27 @@ bool DDOPGeneratorGUI::render_menu_bar()
 		{
 			if (true == ImGui::MenuItem("Device Element"))
 			{
-				currentObjectPool->add_device_element("Designator", 0, 0xFFFF, isobus::task_controller_object::DeviceElementObject::Type::Function, get_first_unused_id());
-				auto newObject = currentObjectPool->get_object_by_index(currentObjectPool->size() - 1);
-				on_selected_object_changed(newObject);
-				selectedObjectID = newObject->get_object_id();
+				const auto newID = get_first_unused_id();
+				currentObjectPool->add_device_element("Designator", 0, 0xFFFF, isobus::task_controller_object::DeviceElementObject::Type::Function, newID);
+				select_object(newID);
 			}
 			if (true == ImGui::MenuItem("Device Process Data"))
 			{
-				currentObjectPool->add_device_process_data("Designator", 0, 0xFFFF, 0, 0, get_first_unused_id());
-				auto newObject = currentObjectPool->get_object_by_index(currentObjectPool->size() - 1);
-				on_selected_object_changed(newObject);
-				selectedObjectID = newObject->get_object_id();
+				const auto newID = get_first_unused_id();
+				currentObjectPool->add_device_process_data("Designator", 0, 0xFFFF, 0, 0, newID);
+				select_object(newID);
 			}
 			if (true == ImGui::MenuItem("Device Property"))
 			{
-				currentObjectPool->add_device_property("Designator", 0, 0, 0xFFFF, get_first_unused_id());
-				auto newObject = currentObjectPool->get_object_by_index(currentObjectPool->size() - 1);
-				on_selected_object_changed(newObject);
-				selectedObjectID = newObject->get_object_id();
+				const auto newID = get_first_unused_id();
+				currentObjectPool->add_device_property("Designator", 0, 0, 0xFFFF, newID);
+				select_object(newID);
 			}
 			if (true == ImGui::MenuItem("Device Value Presentation"))
 			{
-				currentObjectPool->add_device_value_presentation("Designator", 0, 0.0f, 0, get_first_unused_id());
-				auto newObject = currentObjectPool->get_object_by_index(currentObjectPool->size() - 1);
-				on_selected_object_changed(newObject);
-				selectedObjectID = newObject->get_object_id();
+				const auto newID = get_first_unused_id();
+				currentObjectPool->add_device_value_presentation("Designator", 0, 0.0f, 0, newID);
+				select_object(newID);
 			}
 			ImGui::EndMenu();
 		}
@@ -862,8 +874,7 @@ void DDOPGeneratorGUI::parseElementChildrenOfElement(std::uint16_t aObjectID)
 
 			if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 			{
-				selectedObjectID = currentElement->get_object_id();
-				on_selected_object_changed(currentElement);
+				select_object(currentElement->get_object_id());
 			}
 
 			if (isElementOpen)
@@ -905,8 +916,7 @@ void DDOPGeneratorGUI::parseChildren(std::shared_ptr<isobus::task_controller_obj
 
 				if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 				{
-					selectedObjectID = currentChild->get_object_id();
-					on_selected_object_changed(currentChild);
+					select_object(currentChild->get_object_id());
 				}
 			}
 
@@ -951,8 +961,7 @@ void DDOPGeneratorGUI::render_object_tree()
 
 				if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 				{
-					selectedObjectID = lpObject->get_object_id();
-					on_selected_object_changed(lpObject);
+					select_object(lpObject->get_object_id());
 				}
 
 				if (isOpen)
@@ -1826,8 +1835,7 @@ void DDOPGeneratorGUI::render_device_process_data_components(std::shared_ptr<iso
 
 			if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 			{
-				selectedObjectID = currentPresentation->get_object_id();
-				on_selected_object_changed(currentPresentation);
+				select_object(currentPresentation->get_object_id());
 			}
 
 			if (isOpen)
@@ -1867,8 +1875,7 @@ void DDOPGeneratorGUI::render_device_property_components(std::shared_ptr<isobus:
 
 			if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 			{
-				selectedObjectID = currentDVP->get_object_id();
-				on_selected_object_changed(currentDVP);
+				select_object(currentDVP->get_object_id());
 			}
 
 			if (isOpen)
@@ -1885,6 +1892,11 @@ void DDOPGeneratorGUI::render_device_presentation_components(std::shared_ptr<iso
 	ImGui::Text("Number of Decimals: %u", object->get_number_of_decimals());
 	ImGui::Text("Offset: %d", object->get_offset());
 	ImGui::Text("Scale: %f", object->get_scale());
+}
+
+void DDOPGeneratorGUI::select_object(std::uint16_t objectID)
+{
+	nextSelectedObjectID = objectID;
 }
 
 void DDOPGeneratorGUI::on_selected_object_changed(std::shared_ptr<isobus::task_controller_object::Object> newObject)
@@ -2325,8 +2337,7 @@ void DDOPGeneratorGUI::render_all_objects()
 
 				if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
 				{
-					selectedObjectID = currentObject->get_object_id();
-					on_selected_object_changed(currentObject);
+					select_object(currentObject->get_object_id());
 				}
 
 				if (isOpen)

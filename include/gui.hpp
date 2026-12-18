@@ -70,6 +70,7 @@ private:
 	bool save_ddop(const std::string &path);
 	bool export_task_data(const std::string &path);
 	void render_all_objects();
+	void select_object(std::uint16_t objectID); // Takes effect once the settings pane has been drawn for the current object
 	void on_selected_object_changed(std::shared_ptr<isobus::task_controller_object::Object> newObject);
 	void prune_references_to_object(std::uint16_t idOfDeletedObject, std::uint16_t parentOfDeletedObject);
 	bool is_undeletable_root_element(std::shared_ptr<isobus::task_controller_object::Object> object);
@@ -120,6 +121,7 @@ private:
 	int addChildComboIndex = 0;
 	float scaleBuffer = 0.0f;
 	std::uint16_t selectedObjectID = 0xFFFF;
+	std::uint16_t nextSelectedObjectID = 0xFFFF;
 	std::uint8_t fileDialogVersion = 3;
 	std::array<bool, 8> propertiesBitfieldBuffer = { false };
 	std::array<bool, 8> triggerBitfieldBuffer = { false };
