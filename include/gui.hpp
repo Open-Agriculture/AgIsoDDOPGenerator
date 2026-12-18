@@ -113,7 +113,6 @@ private:
 	int elementNumberBuffer = 0;
 	int parentObjectBuffer = 0;
 	int ddiBuffer = 0;
-	int objectIDBuffer = 0;
 	int presentationObjectBuffer = 0;
 	int valueBuffer = 0;
 	int numberDecimalsBuffer = 0;
@@ -123,8 +122,6 @@ private:
 	std::uint16_t selectedObjectID = 0xFFFF;
 	std::uint16_t nextSelectedObjectID = 0xFFFF;
 	std::uint8_t fileDialogVersion = 3;
-	std::array<bool, 8> propertiesBitfieldBuffer = { false };
-	std::array<bool, 8> triggerBitfieldBuffer = { false };
 	FileDialogAction fileDialogAction = FileDialogAction::OpenDDOP;
 	bool saveModal = false;
 	bool showSectionLayout = false;
