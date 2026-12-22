@@ -40,7 +40,8 @@ private:
 		OpenDDOP,
 		ImportTaskData,
 		SaveDDOP,
-		ExportTaskData
+		ExportTaskData,
+		ExportCHeader
 	};
 
 	bool render_menu_bar();
@@ -69,6 +70,7 @@ private:
 	void render_save();
 	bool save_ddop(const std::string &path);
 	bool export_task_data(const std::string &path);
+	bool export_c_header(const std::string &path, std::uint8_t version);
 	void render_all_objects();
 	void on_selected_object_changed(std::shared_ptr<isobus::task_controller_object::Object> newObject);
 	void prune_references_to_object(std::uint16_t idOfDeletedObject, std::uint16_t parentOfDeletedObject);
