@@ -45,6 +45,7 @@ target_sources(
           src/section_layout.cpp
           src/ddop_validator.cpp
           src/task_data_import.cpp
+          src/c_export.cpp
           submodules/imgui/imgui.cpp
           submodules/imgui/imgui_demo.cpp
           submodules/imgui/imgui_draw.cpp

@@ -9,6 +9,7 @@
 #include "gui.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
+#include "c_export.hpp"
 #include "ddop_validator.hpp"
 #include "icon.hpp"
 #include "imgui.h"
@@ -383,6 +384,18 @@ bool DDOPGeneratorGUI::render_menu_bar()
 			{
 				show_file_dialog(FileDialogAction::ExportTaskData, currentObjectPool->get_task_controller_compatibility_level());
 			}
+			if (ImGui::BeginMenu("Export as C/C++"))
+			{
+				if (ImGui::MenuItem("Version 3", "Export a version 3 C/C++ header"))
+				{
+					show_file_dialog(FileDialogAction::ExportCHeader, 3);
+				}
+				if (ImGui::MenuItem("Version 4", "Export a version 4 C/C++ header"))
+				{
+					show_file_dialog(FileDialogAction::ExportCHeader, 4);
+				}
+				ImGui::EndMenu();
+			}
 			if (ImGui::MenuItem("Close", "Closes the active file") && (nullptr == fileDialogHandoff) && (!saveModal))
 			{
 				lastFileName.clear();
@@ -631,7 +644,13 @@ void DDOPGeneratorGUI::show_file_dialog(FileDialogAction action, std::uint8_t ve
 	{
 		std::string defaultLocation = lastFileName;
 
-		if ((FileDialogAction::ExportTaskData == action) || lastFileName.empty())
+		if (FileDialogAction::ExportCHeader == action)
+		{
+			// Named after the open DDOP, as the file name becomes the prefix of every name in the header
+			const std::string stem = std::filesystem::u8path(lastFileName).stem().u8string();
+			defaultLocation = folder + (stem.empty() ? "device_descriptor_object_pool" : stem) + ".h";
+		}
+		else if ((FileDialogAction::ExportTaskData == action) || lastFileName.empty())
 		{
 			defaultLocation = folder + ((FileDialogAction::SaveDDOP == action) ? "device_descriptor_object_pool.ddop" : "TASKDATA.XML");
 		}
@@ -707,6 +726,10 @@ void DDOPGeneratorGUI::render_open_file_menu()
 		else if (FileDialogAction::ExportTaskData == fileDialogAction)
 		{
 			ImGui::OpenPopup(export_task_data(selectedFileToRead) ? "Save Success" : "Save Failed");
+		}
+		else if (FileDialogAction::ExportCHeader == fileDialogAction)
+		{
+			ImGui::OpenPopup(export_c_header(selectedFileToRead, fileDialogVersion) ? "Save Success" : "Save Failed");
 		}
 		else
 		{
@@ -2302,6 +2325,19 @@ bool DDOPGeneratorGUI::export_task_data(const std::string &path)
 {
 	std::string taskDataXML;
 	return currentObjectPool->generate_task_data_iso_xml(taskDataXML) && write_file(path, taskDataXML.data(), taskDataXML.size());
+}
+
+bool DDOPGeneratorGUI::export_c_header(const std::string &path, std::uint8_t version)
+{
+	// Put back below, because File > Save writes the open DDOP at this version
+	const std::uint8_t previousVersion = currentObjectPool->get_task_controller_compatibility_level();
+	std::string header;
+
+	currentObjectPool->set_task_controller_compatibility_level(version);
+	const bool generated = generate_c_header(*currentObjectPool, c_export_prefix_from_path(path), header);
+	currentObjectPool->set_task_controller_compatibility_level(previousVersion);
+
+	return generated && write_file(path, header.data(), header.size());
 }
 
 void DDOPGeneratorGUI::render_all_objects()
