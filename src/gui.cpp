@@ -2278,7 +2278,7 @@ void DDOPGeneratorGUI::render_save()
 static bool write_file(const std::string &path, const void *data, std::size_t size)
 {
 	SDL_IOStream *file = SDL_IOFromFile(path.c_str(), "wb");
-	const bool written = (nullptr != file) && SDL_SaveFile_IO(file, data, size, false);
+	const bool written = (nullptr != file) && (size == SDL_WriteIO(file, data, size));
 
 	// SDL_SaveFile drops the result of closing the file, where a buffered write can still fail, for example on a full disk
 	const bool retVal = SDL_CloseIO(file) && written;
